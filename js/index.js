@@ -64,19 +64,7 @@ export function loadAI() {
     }, 1000);
 }
 
-let c2dSpace = document.createElement("canvas", {willReadFrequently: true, willWriteFrequently: true});
-let myStyle = {width: "800px", height: "600px", border: "1px solid black"};
-
-c2dSpace.id = "3dSpace";
-Object.assign(c2dSpace.style, myStyle);
-document.getElementById("gameWindow").appendChild(c2dSpace);
-
-let context = document.getElementsByTagName('canvas')[0].getContext('2d', {
-    willReadFrequently: true,
-    willWriteFrequently: true
-});
-context.fillStyle = '#000000';
-context.fillRect(0, 0, context.canvas.width, context.canvas.height);
+// threeCanvas is the single WebGL rendering surface — no 2D context init needed here.
 
 // Post-loading functions and processes
 document.addEventListener('DOMContentLoaded', function () {

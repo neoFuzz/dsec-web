@@ -84,6 +84,11 @@ export class DSecPlayer {
         this.instructionSuppression = null;
         this.robotSpecification = new dsector.RobotSpecification(robotFileName);
         this.name = name || null;
+        // Cached objects reused each frame to avoid per-call allocation.
+        this._orientationMatrix      = null;
+        this._orientationMatrixRedDot = null;
+        this._positionedModel        = null;
+        this._positionedModelRedDot  = null;
         this.prepareForStartOfGame();
     }
 
@@ -942,6 +947,9 @@ export class DSecPlayer {
         this.x = x1;
         this.y = y1;
         this.angle = cAngle;
+        // Invalidate the cache so the next constructPositionedModel() call rebuilds
+        // from the restored real position rather than serving stale temp coordinates.
+        this._positionedModel = null;
         return !checked;
     }
 
@@ -949,16 +957,34 @@ export class DSecPlayer {
      * Construct the model.
      */
     constructPositionedModel() {
-        return new dsector.PositionedModel(null, this.tankSpecification.model3DMatrix,
-            this.orientationAsMatrix(), Math.fround(this.x), Math.fround(this.y), 0.0);
+        if (this._positionedModel === null) {
+            this._positionedModel = new dsector.PositionedModel(
+                null, this.tankSpecification.model3DMatrix,
+                this.orientationAsMatrix(), Math.fround(this.x), Math.fround(this.y), 0.0
+            );
+        } else {
+            this._positionedModel.rotation = this.orientationAsMatrix();
+            this._positionedModel.x = Math.fround(this.x);
+            this._positionedModel.y = Math.fround(this.y);
+        }
+        return this._positionedModel;
     }
 
     /**
      * construct the Red dot model.
      */
     constructPositionedModelOfRedDot() {
-        return new dsector.PositionedModel(null, this.tankSpecification.model3DMatrixForRedDot,
-            this.orientationAsMatrix(), Math.fround(this.x), Math.fround(this.y), 0.0);
+        if (this._positionedModelRedDot === null) {
+            this._positionedModelRedDot = new dsector.PositionedModel(
+                null, this.tankSpecification.model3DMatrixForRedDot,
+                this.orientationAsMatrixRedDot(), Math.fround(this.x), Math.fround(this.y), 0.0
+            );
+        } else {
+            this._positionedModelRedDot.rotation = this.orientationAsMatrixRedDot();
+            this._positionedModelRedDot.x = Math.fround(this.x);
+            this._positionedModelRedDot.y = Math.fround(this.y);
+        }
+        return this._positionedModelRedDot;
     }
 
     /**
@@ -967,9 +993,28 @@ export class DSecPlayer {
      * @returns {dsector.Matrix4f} The matrix with the orientation
      */
     orientationAsMatrix() {
-        const matrix4f = new dsector.Matrix4f();
-        matrix4f.rotateZ(-this.angle);
-        return matrix4f;
+        if (this._orientationMatrix === null) {
+            this._orientationMatrix = new dsector.Matrix4f();
+        }
+        this._orientationMatrix.reset();
+        this._orientationMatrix.rotateZ(-this.angle);
+        return this._orientationMatrix;
+    }
+
+    /**
+     * Separate orientation matrix for the red dot model, so it doesn't share
+     * the same Matrix4f instance as the main tank model.
+     *
+     * @returns {dsector.Matrix4f} The matrix with the orientation
+     * @private
+     */
+    orientationAsMatrixRedDot() {
+        if (this._orientationMatrixRedDot === null) {
+            this._orientationMatrixRedDot = new dsector.Matrix4f();
+        }
+        this._orientationMatrixRedDot.reset();
+        this._orientationMatrixRedDot.rotateZ(-this.angle);
+        return this._orientationMatrixRedDot;
     }
 
     /**

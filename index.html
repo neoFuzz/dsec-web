@@ -46,7 +46,14 @@
             <td></td>
         </tr>
     </table>
-    <div id="gameWindow" style="z-index: 0"></div>
+    <div id="gameWindow" style="z-index: 0">
+        <div id="game-container" style="position:relative; width:800px; height:600px;">
+            <!-- Single WebGL canvas — Three.js renders 3D + GUI overlay -->
+            <canvas id="threeCanvas"
+                    style="position:absolute; top:0; left:0; z-index:0; border:1px solid black;"
+                    width="800" height="600"></canvas>
+        </div>
+    </div>
     <table id="btn-table">
         <tr>
             <th></th>

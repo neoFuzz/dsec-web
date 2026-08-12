@@ -40,10 +40,8 @@ export class VirtualScreen {
      */
     constructor() {
         if (this.bi === undefined) {
-            let bix = 800; // TODO: get this to be read from the HTML page
-            let biy = 600;
-            this.bi = document.querySelector(
-                "canvas").getContext("2d").createImageData((parseInt(bix)), (parseInt(biy)));
+            // bi will be replaced once ThreeRenderer registers guiCtx via onGuiContextReady
+            this.bi = new ImageData(800, 600);
         }
         this.background = null;
         this.subFrame = null;
@@ -118,7 +116,30 @@ export class VirtualScreen {
     setBackgroundImage(backgroundImage) {
         this.backgroundImage = backgroundImage;
         this.resetVirtualScreen();
+        // Forward to the registered Three.js background handler (set by DSReference at startup).
+        // Capture remaining fade duration BEFORE clearing VirtualScreen fade state.
+        let fadeDuration = 0;
+        if (VirtualScreen.onBackgroundImageChanged != null) {
+            const now = CWSYSTEM.Environment.currentTime();
+            fadeDuration = (this.fadeEndTime > now) ? (this.fadeEndTime - now) : 0;
+        }
+        // The Three.js renderer handles the fade-in via its black overlay quad.
+        // Clear VirtualScreen fade state so createSubFrame doesn't write all-zero pixels
+        // to the subframe during the fade window (background buffer is transparent here).
+        this.backgroundFadeInProgress = false;
+        this.fadeStartTime = 0;
+        this.fadeEndTime   = 0;
+        if (VirtualScreen.onBackgroundImageChanged != null) {
+            VirtualScreen.onBackgroundImageChanged(backgroundImage, fadeDuration);
+        }
     }
+
+    /**
+     * Optional callback invoked whenever setBackgroundImage() is called.
+     * DSReference registers this at startup to forward background changes to ThreeRenderer.
+     * @type {function(string):void|null}
+     */
+    static onBackgroundImageChanged = null;
 
     /**
      * Resets the virtual screen by reloading the background image and initializing the necessary data structures.
@@ -126,53 +147,12 @@ export class VirtualScreen {
     resetVirtualScreen() {
         this.drawCompleteBackground = true;
         this.subFrameRefresh = true;
-        let b = false;
 
-        let canvas = document.getElementById("3dSpace");
-        if (canvas === null) {
-            canvas = document.createElement('canvas');
-            canvas.id = "3dSpace";
-            document.body.appendChild(canvas);
-            canvas.height = 600;
-            canvas.width = 800;
-        }
-        canvas.width = CWSYSTEM.Global.screenResolutionX_$LI$();
-        canvas.height = CWSYSTEM.Global.screenResolutionY_$LI$();
-        let context = canvas.getContext('2d', {willReadFrequently: true, willWriteFrequently: true});
-        let bufferedImage;
-        let image = window.preImages.get(this.backgroundImage); // preloaded images
-        image.height = canvas.height;
-        image.width = canvas.width;
-
-        try {
-            context.drawImage(image, 0, 0);
-            bufferedImage = context.getImageData(0, 0, canvas.width, canvas.height);
-        } catch (ex) {
-            b = true;
-            CWSYSTEM.Debug.error("General IO exception while reading image: " + this.backgroundImage);
-        }
         const height = this.background.height;
-        const width = this.background.width;
-        if (b) {
-            for (let y = 0; y < height; ++y) {
-                for (let x = 0; x < width; ++x) {
-                    this.background.point[y][x] = CWSYSTEM.Global.environmentBackgroundColor_$LI$();
-                }
-            }
-        } else {
-            const data = bufferedImage.data;
-            const height2 = bufferedImage.height;
-            const width2 = bufferedImage.width;
-            let imageData = ([]);
-            for (let i = 0; i < data.length; i += 4) {
-                imageData.push(CWSYSTEM.FastColorUtilities.colorRGBA(
-                    data[i], data[i + 1], data[i + 2], data[i + 3]));
-            }
-
-            for (let v = 0; v < height; ++v) {
-                for (let u = 0; u < width; ++u) {
-                    this.background.point[v][u] = imageData[v % height2 * width2 + u % width2];
-                }
+        const width  = this.background.width;
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+                this.background.point[y][x] = 0x00000000;
             }
         }
     }
@@ -239,10 +219,28 @@ export class VirtualScreen {
      * Repaints the virtual screen.
      */
     repaint() {
-        let canvas = document.getElementById("3dSpace");
-        let ctx = canvas.getContext("2d");
-        ctx.putImageData(this.bi, 0, 0);
+        // Write the composited GUI ImageData to the offscreen canvas texture.
+        // ThreeRenderer will upload it to the GPU on the next render() call.
+        if (VirtualScreen.guiCtx != null) {
+            VirtualScreen.guiCtx.putImageData(this.bi, 0, 0);
+            if (VirtualScreen.onGuiRepaint != null) {
+                VirtualScreen.onGuiRepaint();
+            }
+        }
     }
+
+    /**
+     * Static reference to the offscreen 2D context owned by ThreeRenderer.
+     * Registered at startup by DSReference after ThreeRenderer is constructed.
+     * @type {CanvasRenderingContext2D|null}
+     */
+    static guiCtx = null;
+
+    /**
+     * Optional callback invoked after each repaint to flag the GPU texture dirty.
+     * @type {function():void|null}
+     */
+    static onGuiRepaint = null;
 
     /**
      * Paints the graphics on the virtual screen.
@@ -250,10 +248,9 @@ export class VirtualScreen {
      * @param {ImageData} graphics - The graphics data to be painted.
      */
     paint(graphics) {
-        let canvas = document.getElementById("3dSpace");
-        let ctx = canvas.getContext("2d");
-        if (CWSYSTEM.Global.graphicsInitialized) {
-            ctx.putImageData(graphics, 0, 0);
+        if (CWSYSTEM.Global.graphicsInitialized && VirtualScreen.guiCtx != null) {
+            VirtualScreen.guiCtx.putImageData(graphics, 0, 0);
+            if (VirtualScreen.onGuiRepaint != null) VirtualScreen.onGuiRepaint();
         }
     }
 
@@ -507,24 +504,30 @@ export class VirtualScreen {
                                         switch ((antiAliasedLevel)) {
                                             case 1: {
                                                 const y48 = y46 - yPosition2;
+                                                const srcRow1 = preAntiAliasedContent2.point[y48];
+                                                const dstRow1 = screenData.point[y46];
                                                 for (let x49 = max3; x49 < min3; ++x49) {
                                                     const x50 = x49 - xPosition2;
-                                                    const alpha = CWSYSTEM.FastColorUtilities.alpha(preAntiAliasedContent2.point[y48][x50]);
-                                                    const minAlpha = 255 - alpha;
-                                                    screenData.point[y46][x49] =
-                                                        CWSYSTEM.FastColorUtilities.colorRGB(
-                                                            ((alpha * CWSYSTEM.FastColorUtilities.red(
-                                                                    preAntiAliasedContent2.point[y48][x50]) + minAlpha *
-                                                                CWSYSTEM.FastColorUtilities.red(
-                                                                    screenData.point[y46][x49])) / 256 | 0),
-                                                            ((alpha * CWSYSTEM.FastColorUtilities.green(
-                                                                    preAntiAliasedContent2.point[y48][x50]) + minAlpha *
-                                                                CWSYSTEM.FastColorUtilities.green(
-                                                                    screenData.point[y46][x49])) / 256 | 0),
-                                                            ((alpha * CWSYSTEM.FastColorUtilities.blue(
-                                                                    preAntiAliasedContent2.point[y48][x50]) + minAlpha *
-                                                                CWSYSTEM.FastColorUtilities.blue(
-                                                                    screenData.point[y46][x49])) / 256 | 0));
+                                                    const srcColor = srcRow1[x50];
+                                                    if (srcColor === 0) continue;
+                                                    const srcAlpha = (srcColor >>> 24) & 0xFF;
+                                                    if (srcAlpha === 255) {
+                                                        dstRow1[x49] = srcColor;
+                                                        continue;
+                                                    }
+                                                    const dstColor = dstRow1[x49];
+                                                    const dstAlpha = (dstColor >>> 24) & 0xFF;
+                                                    const outAlpha = srcAlpha + ((dstAlpha * (255 - srcAlpha)) / 255 | 0);
+                                                    if (outAlpha === 0) {
+                                                        dstRow1[x49] = 0;
+                                                    } else {
+                                                        const invSrc = 255 - srcAlpha;
+                                                        const dstW = invSrc * dstAlpha / 255;
+                                                        dstRow1[x49] = (outAlpha << 24) |
+                                                            (((srcAlpha * ((srcColor >>> 16) & 0xFF) + dstW * ((dstColor >>> 16) & 0xFF)) / outAlpha | 0) << 16) |
+                                                            (((srcAlpha * ((srcColor >>>  8) & 0xFF) + dstW * ((dstColor >>>  8) & 0xFF)) / outAlpha | 0) <<  8) |
+                                                             ((srcAlpha * ( srcColor         & 0xFF) + dstW * ( dstColor         & 0xFF)) / outAlpha | 0);
+                                                    }
                                                 }
                                                 break;
                                             }
@@ -541,27 +544,32 @@ export class VirtualScreen {
                                                             CWSYSTEM.FastColorUtilities.alpha(color2) +
                                                             CWSYSTEM.FastColorUtilities.alpha(color3) +
                                                             CWSYSTEM.FastColorUtilities.alpha(color4)) / 4 | 0);
-                                                        const n60 = 255 - rColor;
-                                                        screenData.point[y46][x53] =
-                                                            CWSYSTEM.FastColorUtilities.colorWithGammaAdjustment(
-                                                                (((rColor * (CWSYSTEM.FastColorUtilities.red(color1) +
-                                                                        CWSYSTEM.FastColorUtilities.red(color2) +
-                                                                        CWSYSTEM.FastColorUtilities.red(color3) +
-                                                                        CWSYSTEM.FastColorUtilities.red(color4)) / 4 +
-                                                                    n60 * CWSYSTEM.FastColorUtilities.red(
-                                                                        screenData.point[y46][x53])) / 256) | 0),
-                                                                (((rColor * (CWSYSTEM.FastColorUtilities.green(color1) +
-                                                                        CWSYSTEM.FastColorUtilities.green(color2) +
-                                                                        CWSYSTEM.FastColorUtilities.green(color3) +
-                                                                        CWSYSTEM.FastColorUtilities.green(color4)) / 4 +
-                                                                    n60 * CWSYSTEM.FastColorUtilities.green(
-                                                                        screenData.point[y46][x53])) / 256) | 0),
-                                                                (((rColor * (CWSYSTEM.FastColorUtilities.blue(color1) +
-                                                                        CWSYSTEM.FastColorUtilities.blue(color2) +
-                                                                        CWSYSTEM.FastColorUtilities.blue(color3) +
-                                                                        CWSYSTEM.FastColorUtilities.blue(color4)) / 4 +
-                                                                    n60 * CWSYSTEM.FastColorUtilities.blue(
-                                                                        screenData.point[y46][x53])) / 256) | 0));
+                                                        const dstColor = screenData.point[y46][x53];
+                                                        const dstAlpha = CWSYSTEM.FastColorUtilities.alpha(dstColor);
+                                                        const outAlpha = rColor + ((dstAlpha * (255 - rColor)) / 255 | 0);
+                                                        if (outAlpha === 0) {
+                                                            screenData.point[y46][x53] = 0;
+                                                        } else {
+                                                            const n60 = 255 - rColor;
+                                                            const avgR = (CWSYSTEM.FastColorUtilities.red(color1) +
+                                                                CWSYSTEM.FastColorUtilities.red(color2) +
+                                                                CWSYSTEM.FastColorUtilities.red(color3) +
+                                                                CWSYSTEM.FastColorUtilities.red(color4)) / 4;
+                                                            const avgG = (CWSYSTEM.FastColorUtilities.green(color1) +
+                                                                CWSYSTEM.FastColorUtilities.green(color2) +
+                                                                CWSYSTEM.FastColorUtilities.green(color3) +
+                                                                CWSYSTEM.FastColorUtilities.green(color4)) / 4;
+                                                            const avgB = (CWSYSTEM.FastColorUtilities.blue(color1) +
+                                                                CWSYSTEM.FastColorUtilities.blue(color2) +
+                                                                CWSYSTEM.FastColorUtilities.blue(color3) +
+                                                                CWSYSTEM.FastColorUtilities.blue(color4)) / 4;
+                                                            screenData.point[y46][x53] =
+                                                                CWSYSTEM.FastColorUtilities.colorRGBA(
+                                                                    ((rColor * avgR + n60 * CWSYSTEM.FastColorUtilities.red(dstColor) * dstAlpha / 255) / outAlpha | 0),
+                                                                    ((rColor * avgG + n60 * CWSYSTEM.FastColorUtilities.green(dstColor) * dstAlpha / 255) / outAlpha | 0),
+                                                                    ((rColor * avgB + n60 * CWSYSTEM.FastColorUtilities.blue(dstColor) * dstAlpha / 255) / outAlpha | 0),
+                                                                    outAlpha);
+                                                        }
                                                     }
                                                 } catch (ex) {
                                                     console.error("Window " + currWindow.nameID +
@@ -592,42 +600,47 @@ export class VirtualScreen {
                                                             CWSYSTEM.FastColorUtilities.alpha(color7) +
                                                             CWSYSTEM.FastColorUtilities.alpha(color8) +
                                                             CWSYSTEM.FastColorUtilities.alpha(color9)) / 9 | 0);
-                                                    const newColor = 255 - cColor;
-                                                    screenData.point[y46][x62] =
-                                                        CWSYSTEM.FastColorUtilities.colorRGB(
-                                                            (((cColor * (CWSYSTEM.FastColorUtilities.red(color1) +
-                                                                    CWSYSTEM.FastColorUtilities.red(color2) +
-                                                                    CWSYSTEM.FastColorUtilities.red(color3) +
-                                                                    CWSYSTEM.FastColorUtilities.red(color4) +
-                                                                    CWSYSTEM.FastColorUtilities.red(color5) +
-                                                                    CWSYSTEM.FastColorUtilities.red(color6) +
-                                                                    CWSYSTEM.FastColorUtilities.red(color7) +
-                                                                    CWSYSTEM.FastColorUtilities.red(color8) +
-                                                                    CWSYSTEM.FastColorUtilities.red(color9)) / 9 | 0) +
-                                                                newColor * CWSYSTEM.FastColorUtilities.red(
-                                                                    screenData.point[y46][x62])) / 256 | 0),
-                                                            (((cColor * (CWSYSTEM.FastColorUtilities.green(color1) +
-                                                                    CWSYSTEM.FastColorUtilities.green(color2) +
-                                                                    CWSYSTEM.FastColorUtilities.green(color3) +
-                                                                    CWSYSTEM.FastColorUtilities.green(color4) +
-                                                                    CWSYSTEM.FastColorUtilities.green(color5) +
-                                                                    CWSYSTEM.FastColorUtilities.green(color6) +
-                                                                    CWSYSTEM.FastColorUtilities.green(color7) +
-                                                                    CWSYSTEM.FastColorUtilities.green(color8) +
-                                                                    CWSYSTEM.FastColorUtilities.green(color9)) / 9 | 0) +
-                                                                newColor * CWSYSTEM.FastColorUtilities.green(
-                                                                    screenData.point[y46][x62])) / 256 | 0),
-                                                            (((cColor * (CWSYSTEM.FastColorUtilities.blue(color1) +
-                                                                    CWSYSTEM.FastColorUtilities.blue(color2) +
-                                                                    CWSYSTEM.FastColorUtilities.blue(color3) +
-                                                                    CWSYSTEM.FastColorUtilities.blue(color4) +
-                                                                    CWSYSTEM.FastColorUtilities.blue(color5) +
-                                                                    CWSYSTEM.FastColorUtilities.blue(color6) +
-                                                                    CWSYSTEM.FastColorUtilities.blue(color7) +
-                                                                    CWSYSTEM.FastColorUtilities.blue(color8) +
-                                                                    CWSYSTEM.FastColorUtilities.blue(color9)) / 9 | 0) +
-                                                                newColor * CWSYSTEM.FastColorUtilities.blue(
-                                                                    screenData.point[y46][x62])) / 256 | 0));
+                                                    const dstColor = screenData.point[y46][x62];
+                                                    const dstAlpha = CWSYSTEM.FastColorUtilities.alpha(dstColor);
+                                                    const outAlpha = cColor + ((dstAlpha * (255 - cColor)) / 255 | 0);
+                                                    if (outAlpha === 0) {
+                                                        screenData.point[y46][x62] = 0;
+                                                    } else {
+                                                        const newColor = 255 - cColor;
+                                                        const avgR = (CWSYSTEM.FastColorUtilities.red(color1) +
+                                                            CWSYSTEM.FastColorUtilities.red(color2) +
+                                                            CWSYSTEM.FastColorUtilities.red(color3) +
+                                                            CWSYSTEM.FastColorUtilities.red(color4) +
+                                                            CWSYSTEM.FastColorUtilities.red(color5) +
+                                                            CWSYSTEM.FastColorUtilities.red(color6) +
+                                                            CWSYSTEM.FastColorUtilities.red(color7) +
+                                                            CWSYSTEM.FastColorUtilities.red(color8) +
+                                                            CWSYSTEM.FastColorUtilities.red(color9)) / 9;
+                                                        const avgG = (CWSYSTEM.FastColorUtilities.green(color1) +
+                                                            CWSYSTEM.FastColorUtilities.green(color2) +
+                                                            CWSYSTEM.FastColorUtilities.green(color3) +
+                                                            CWSYSTEM.FastColorUtilities.green(color4) +
+                                                            CWSYSTEM.FastColorUtilities.green(color5) +
+                                                            CWSYSTEM.FastColorUtilities.green(color6) +
+                                                            CWSYSTEM.FastColorUtilities.green(color7) +
+                                                            CWSYSTEM.FastColorUtilities.green(color8) +
+                                                            CWSYSTEM.FastColorUtilities.green(color9)) / 9;
+                                                        const avgB = (CWSYSTEM.FastColorUtilities.blue(color1) +
+                                                            CWSYSTEM.FastColorUtilities.blue(color2) +
+                                                            CWSYSTEM.FastColorUtilities.blue(color3) +
+                                                            CWSYSTEM.FastColorUtilities.blue(color4) +
+                                                            CWSYSTEM.FastColorUtilities.blue(color5) +
+                                                            CWSYSTEM.FastColorUtilities.blue(color6) +
+                                                            CWSYSTEM.FastColorUtilities.blue(color7) +
+                                                            CWSYSTEM.FastColorUtilities.blue(color8) +
+                                                            CWSYSTEM.FastColorUtilities.blue(color9)) / 9;
+                                                        screenData.point[y46][x62] =
+                                                            CWSYSTEM.FastColorUtilities.colorRGBA(
+                                                                ((cColor * avgR + newColor * CWSYSTEM.FastColorUtilities.red(dstColor) * dstAlpha / 255) / outAlpha | 0),
+                                                                ((cColor * avgG + newColor * CWSYSTEM.FastColorUtilities.green(dstColor) * dstAlpha / 255) / outAlpha | 0),
+                                                                ((cColor * avgB + newColor * CWSYSTEM.FastColorUtilities.blue(dstColor) * dstAlpha / 255) / outAlpha | 0),
+                                                                outAlpha);
+                                                    }
                                                 }
                                                 break;
                                             }
@@ -725,19 +738,38 @@ export class VirtualScreen {
     copyHorizontalLineToSubframeWithAlphaTransparency(screenData, startY, x,
                                                       right, left, top) {
         const screenData2 = this.subFrame[this.subFrameCount];
+        const dstRow = screenData2.point[startY];
+        const y7 = startY - top;
+        const srcRow = screenData.point[y7];
         try {
             for (let i = x; i < right; ++i) {
                 const x6 = i - left;
-                const y7 = startY - top;
-                const alpha = CWSYSTEM.FastColorUtilities.alpha(screenData.point[y7][x6]);
-                const alphaCalc = 255 - alpha;
-                screenData2.point[startY][i] = CWSYSTEM.FastColorUtilities.colorRGB(
-                    ((alpha * CWSYSTEM.FastColorUtilities.red(screenData.point[y7][x6]) + alphaCalc *
-                        CWSYSTEM.FastColorUtilities.red(screenData2.point[startY][i])) / 256 | 0),
-                    ((alpha * CWSYSTEM.FastColorUtilities.green(screenData.point[y7][x6]) + alphaCalc *
-                        CWSYSTEM.FastColorUtilities.green(screenData2.point[startY][i])) / 256 | 0),
-                    ((alpha * CWSYSTEM.FastColorUtilities.blue(screenData.point[y7][x6]) + alphaCalc *
-                        CWSYSTEM.FastColorUtilities.blue(screenData2.point[startY][i])) / 256 | 0));
+                const srcColor = srcRow[x6];
+                // Fast-path: skip fully transparent source pixels
+                if (srcColor === 0) continue;
+
+                const srcAlpha = (srcColor >>> 24) & 0xFF;
+
+                // Fast-path: fully opaque source — write directly, no blending needed
+                if (srcAlpha === 255) {
+                    dstRow[i] = srcColor;
+                    continue;
+                }
+
+                // Semi-transparent: full Porter-Duff "src over dst"
+                const dstColor = dstRow[i];
+                const dstAlpha = (dstColor >>> 24) & 0xFF;
+                const outAlpha = srcAlpha + ((dstAlpha * (255 - srcAlpha)) / 255 | 0);
+                if (outAlpha === 0) {
+                    dstRow[i] = 0;
+                } else {
+                    const invSrcAlpha = 255 - srcAlpha;
+                    const dstWeight = invSrcAlpha * dstAlpha / 255;
+                    dstRow[i] = (outAlpha << 24) |
+                        (((srcAlpha * ((srcColor >>> 16) & 0xFF) + dstWeight * ((dstColor >>> 16) & 0xFF)) / outAlpha | 0) << 16) |
+                        (((srcAlpha * ((srcColor >>>  8) & 0xFF) + dstWeight * ((dstColor >>>  8) & 0xFF)) / outAlpha | 0) <<  8) |
+                         ((srcAlpha * ( srcColor         & 0xFF) + dstWeight * ( dstColor         & 0xFF)) / outAlpha | 0);
+                }
             }
         } catch (ex) {
             console.error(ex.message, ex);

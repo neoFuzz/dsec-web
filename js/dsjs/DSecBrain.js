@@ -42,6 +42,16 @@ export class DSecBrain {
         this.__amountTurned = 0;
         this.__tankLastDetectedBySensor = null;
         this.tankLastTakenHitFrom = null;
+        // Persistent objects reused each sensor evaluation to avoid per-call allocation.
+        this._sensorV1    = new dsector.Vertex(0, 0, 0);
+        this._sensorV2    = new dsector.Vertex(0, 0, 0);
+        this._sensorV3    = new dsector.Vertex(0, 0, 0);
+        this._sensorColor = new CWSYSTEM.CWColor(255, 20, 20, 15);
+        this._sensorPolygon = new dsector.Polygon(
+            this._sensorV1, this._sensorV2, this._sensorV3, this._sensorColor
+        );
+        // Reused array for intersection results — cleared before each sensor evaluation.
+        this._intersectingObjects = [];
     }
 
     /**
@@ -327,9 +337,10 @@ export class DSecBrain {
      * @param {number} vv - The view volume.
      * @param {number} m - The distance from the player.
      * @param {number} cSin - The cosine of the angle position.
+     * @param {number} [sensorIndex=0] - The sensor slot index (1-16), used to key the visual cache.
      * @returns {number|null} The closest object type striking the sensor, or null if no object is found.
      */
-    closestObjectStrikingSensor(ap, va, vv, m, cSin) {
+    closestObjectStrikingSensor(ap, va, vv, m, cSin, sensorIndex = 0) {
         const angle = this.player.getAngle();
         const anglePos = Math.fround(angle + ap);
         const playerX = this.player.getX();
@@ -339,20 +350,24 @@ export class DSecBrain {
         const angleVX = vX + Math.cos(anglePos) * va;
         const angleVY = vY + Math.sin(anglePos) * va;
 
-        const polygon = new dsector.Polygon(
-            new dsector.Vertex(vX, vY, 0.0),
-            new dsector.Vertex(angleVX + Math.sin(anglePos) * vv / 2.0, angleVY - Math.cos(anglePos) * vv / 2.0, 0.0),
-            new dsector.Vertex(angleVX - Math.sin(anglePos) * vv / 2.0, angleVY + Math.cos(anglePos) * vv / 2.0, 0.0),
-            new CWSYSTEM.CWColor(255, 20, 20, 15)
+        // Update persistent polygon vertices in-place — avoids allocating 3 Vertex +
+        // 1 CWColor + 1 Polygon objects. createPositionedModelFromGroupOfPolygons still
+        // allocates the Model3DMatrix/PolygonGroup/PositionedModel wrappers, but critically
+        // it sets __maximumDistanceOfVertexToCenterWhenModelLoaded correctly for the
+        // broadphase distance cull in intersectsWith.
+        this._sensorV1.x = vX;           this._sensorV1.y = vY;           this._sensorV1.z = 0;
+        this._sensorV2.x = angleVX + Math.sin(anglePos) * vv / 2.0;
+        this._sensorV2.y = angleVY - Math.cos(anglePos) * vv / 2.0;      this._sensorV2.z = 0;
+        this._sensorV3.x = angleVX - Math.sin(anglePos) * vv / 2.0;
+        this._sensorV3.y = angleVY + Math.cos(anglePos) * vv / 2.0;      this._sensorV3.z = 0;
+        const sensor = dsector.PositionedModel.createPositionedModelFromGroupOfPolygons(
+            "sensor", [this._sensorPolygon]
         );
 
-        const sensor = dsector.PositionedModel.createPositionedModelFromGroupOfPolygons("sensor", [polygon]);
+        // Reuse the intersecting-objects array — clear it rather than reallocating.
+        const intersectingObjects = this._intersectingObjects;
+        intersectingObjects.length = 0;
 
-        if (this.sensorsVisible()) {
-            dsector.DSReference.dsecGame.addObjectForDisplayOnlyDuringTheNextFrame(sensor);
-        }
-
-        const intersectingObjects = [];
         const round = dsector.DSReference.dsecGame.dsecRound;
 
         // Check background objects
@@ -401,26 +416,46 @@ export class DSecBrain {
             }
         }
 
-        if (intersectingObjects.length === 0) {
-            return DSecBrain.NONE;
-        }
+        let result = DSecBrain.NONE;
 
-        const closestObject = intersectingObjects.reduce((closest, current) =>
-            current.distance < closest.distance ? current : closest
-        );
+        if (intersectingObjects.length > 0) {
+            const closestObject = intersectingObjects.reduce((closest, current) =>
+                current.distance < closest.distance ? current : closest
+            );
 
-        if (closestObject.type === DSecBrain.TANK) {
-            this.__tankLastDetectedBySensor = closestObject.playerOwningIntersectingTank;
-            if (this.__tankLastDetectedBySensor.shieldActive() || !this.player.playerIsEnemy(this.__tankLastDetectedBySensor)) {
+            if (closestObject.type === DSecBrain.TANK) {
+                this.__tankLastDetectedBySensor = closestObject.playerOwningIntersectingTank;
+                if (this.__tankLastDetectedBySensor.shieldActive() || !this.player.playerIsEnemy(this.__tankLastDetectedBySensor)) {
+                    closestObject.type = DSecBrain.WALL;
+                }
+            } else if (closestObject.type === DSecBrain.MISSILE &&
+                closestObject.intersectingMissile.weaponSpecification.actionWhenFiredAfterAlreadyLaunched === 14 &&
+                !this.player.shieldActive()) {
                 closestObject.type = DSecBrain.WALL;
             }
-        } else if (closestObject.type === DSecBrain.MISSILE &&
-            closestObject.intersectingMissile.weaponSpecification.actionWhenFiredAfterAlreadyLaunched === 14 &&
-            !this.player.shieldActive()) {
-            closestObject.type = DSecBrain.WALL;
+
+            result = closestObject.type;
         }
 
-        return closestObject.type;
+        // Queue sensor triangle for 2D canvas overlay when viewSensors is enabled.
+        // Use the original world-space coords computed above, NOT polygon.v* which has
+        // been centroid-shifted by createPositionedModelFromGroupOfPolygons.
+        // Green = idle (NONE), red = triggered (anything detected).
+        if (this.sensorsVisible()) {
+            const adapter = dsector.DSReference.threeSceneAdapter;
+            if (adapter) {
+                // Store sensor definition params so syncSensors can recompute
+                // world-space vertices from the player's live position every frame,
+                // keeping the overlay locked to the tank between evaluations.
+                adapter.queueSensorTriangle(
+                    this.player, sensorIndex,
+                    ap, va, vv, m, cSin,
+                    result !== DSecBrain.NONE
+                );
+            }
+        }
+
+        return result;
     }
 
     /**
@@ -454,97 +489,97 @@ export class DSecBrain {
                         (this.player.robotSpecification.sensor1Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor1Length, this.player.robotSpecification.sensor1Width,
                     this.player.robotSpecification.sensor1ParallelOffset,
-                    this.player.robotSpecification.sensor1PerpendicularOffset);
+                    this.player.robotSpecification.sensor1PerpendicularOffset, 1);
             case 2:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor2Angle * Math.PI/*Math.PI*/) / 180.0),
                     this.player.robotSpecification.sensor2Length, this.player.robotSpecification.sensor2Width,
                     this.player.robotSpecification.sensor2ParallelOffset,
-                    this.player.robotSpecification.sensor2PerpendicularOffset);
+                    this.player.robotSpecification.sensor2PerpendicularOffset, 2);
             case 3:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor3Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor3Length, this.player.robotSpecification.sensor3Width,
                     this.player.robotSpecification.sensor3ParallelOffset,
-                    this.player.robotSpecification.sensor3PerpendicularOffset);
+                    this.player.robotSpecification.sensor3PerpendicularOffset, 3);
             case 4:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor4Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor4Length, this.player.robotSpecification.sensor4Width,
                     this.player.robotSpecification.sensor4ParallelOffset,
-                    this.player.robotSpecification.sensor4PerpendicularOffset);
+                    this.player.robotSpecification.sensor4PerpendicularOffset, 4);
             case 5:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor5Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor5Length, this.player.robotSpecification.sensor5Width,
                     this.player.robotSpecification.sensor5ParallelOffset,
-                    this.player.robotSpecification.sensor5PerpendicularOffset);
+                    this.player.robotSpecification.sensor5PerpendicularOffset, 5);
             case 6:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor6Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor6Length, this.player.robotSpecification.sensor6Width,
                     this.player.robotSpecification.sensor6ParallelOffset,
-                    this.player.robotSpecification.sensor6PerpendicularOffset);
+                    this.player.robotSpecification.sensor6PerpendicularOffset, 6);
             case 7:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor7Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor7Length, this.player.robotSpecification.sensor7Width,
                     this.player.robotSpecification.sensor7ParallelOffset,
-                    this.player.robotSpecification.sensor7PerpendicularOffset);
+                    this.player.robotSpecification.sensor7PerpendicularOffset, 7);
             case 8:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor8Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor8Length, this.player.robotSpecification.sensor8Width,
                     this.player.robotSpecification.sensor8ParallelOffset,
-                    this.player.robotSpecification.sensor8PerpendicularOffset);
+                    this.player.robotSpecification.sensor8PerpendicularOffset, 8);
             case 9:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor9Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor9Length, this.player.robotSpecification.sensor9Width,
                     this.player.robotSpecification.sensor9ParallelOffset,
-                    this.player.robotSpecification.sensor9PerpendicularOffset);
+                    this.player.robotSpecification.sensor9PerpendicularOffset, 9);
             case 10:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor10Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor10Length, this.player.robotSpecification.sensor10Width,
                     this.player.robotSpecification.sensor10ParallelOffset,
-                    this.player.robotSpecification.sensor10PerpendicularOffset);
+                    this.player.robotSpecification.sensor10PerpendicularOffset, 10);
             case 11:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor11Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor11Length, this.player.robotSpecification.sensor11Width,
                     this.player.robotSpecification.sensor11ParallelOffset,
-                    this.player.robotSpecification.sensor11PerpendicularOffset);
+                    this.player.robotSpecification.sensor11PerpendicularOffset, 11);
             case 12:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor12Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor12Length, this.player.robotSpecification.sensor12Width,
                     this.player.robotSpecification.sensor12ParallelOffset,
-                    this.player.robotSpecification.sensor12PerpendicularOffset);
+                    this.player.robotSpecification.sensor12PerpendicularOffset, 12);
             case 13:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor13Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor13Length, this.player.robotSpecification.sensor13Width,
                     this.player.robotSpecification.sensor13ParallelOffset,
-                    this.player.robotSpecification.sensor13PerpendicularOffset);
+                    this.player.robotSpecification.sensor13PerpendicularOffset, 13);
             case 14:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor14Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor14Length, this.player.robotSpecification.sensor14Width,
                     this.player.robotSpecification.sensor14ParallelOffset,
-                    this.player.robotSpecification.sensor14PerpendicularOffset);
+                    this.player.robotSpecification.sensor14PerpendicularOffset, 14);
             case 15:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor15Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor15Length, this.player.robotSpecification.sensor15Width,
                     this.player.robotSpecification.sensor15ParallelOffset,
-                    this.player.robotSpecification.sensor15PerpendicularOffset);
+                    this.player.robotSpecification.sensor15PerpendicularOffset, 15);
             case 16:
                 return this.player.brain.closestObjectStrikingSensor(Math.fround(
                         (this.player.robotSpecification.sensor16Angle * Math.PI) / 180.0),
                     this.player.robotSpecification.sensor16Length, this.player.robotSpecification.sensor16Width,
                     this.player.robotSpecification.sensor16ParallelOffset,
-                    this.player.robotSpecification.sensor16PerpendicularOffset);
+                    this.player.robotSpecification.sensor16PerpendicularOffset, 16);
             default:
                 return DSecBrain.NONE;
         }

@@ -41,50 +41,47 @@ export class Starfield {
         this.numberOfStars = starCount;
         this.star = Array(starCount).fill(null);
         this.twinkle = Array(starCount).fill(false);
-        for (let i = 0; i < (starCount / 50 | 0); ++i) {
-            for (let j = 0; j < 50; ++j) {
-                const selected = i * 50 + j;
-                const v3 = new dsector.VectorInR3(1.0E21, 0.0, 0.0);
-                let a1;
-                let a2;
-                let a3;
-                switch (rand) {
-                    case 1:
+        for (let i = 0; i < starCount; ++i) {
+            const v3 = new dsector.VectorInR3(1.0E21, 0.0, 0.0);
+            let a1;
+            let a2;
+            let a3;
+            switch (rand) {
+                case 1:
+                    a1 = Math.fround(Math.random() * 2.0 * Math.PI);
+                    a2 = Math.fround(Math.random() * 2.0 * Math.PI);
+                    a3 = Math.fround(Math.random() * 2.0 * Math.PI);
+                    v3.rotateAroundAxis(1, a2);
+                    v3.rotateAroundAxis(0, a1);
+                    v3.rotateAroundAxis(2, a3);
+                    break;
+                case 2:
+                    a1 = Math.fround(Math.random() * Math.PI);
+                    a2 = Math.fround(Math.random() * Math.PI);
+                    a3 = Math.fround(Math.random() * Math.PI);
+                    v3.rotateAroundAxis(1, a2);
+                    v3.rotateAroundAxis(0, a1);
+                    v3.rotateAroundAxis(2, a3);
+                    break;
+                case 3:
+                    if (Math.random() > r2) {
                         a1 = Math.fround(Math.random() * 2.0 * Math.PI);
                         a2 = Math.fround(Math.random() * 2.0 * Math.PI);
                         a3 = Math.fround(Math.random() * 2.0 * Math.PI);
                         v3.rotateAroundAxis(1, a2);
                         v3.rotateAroundAxis(0, a1);
                         v3.rotateAroundAxis(2, a3);
-                        break;
-                    case 2:
-                        a1 = Math.fround(Math.random() * Math.PI);
-                        a2 = Math.fround(Math.random() * Math.PI);
-                        a3 = Math.fround(Math.random() * Math.PI);
-                        v3.rotateAroundAxis(1, a2);
-                        v3.rotateAroundAxis(0, a1);
-                        v3.rotateAroundAxis(2, a3);
-                        break;
-                    case 3:
-                        if (Math.random() > r2) {
-                            a1 = Math.fround(Math.random() * 2.0 * Math.PI);
-                            a2 = Math.fround(Math.random() * 2.0 * Math.PI);
-                            a3 = Math.fround(Math.random() * 2.0 * Math.PI);
-                            v3.rotateAroundAxis(1, a2);
-                            v3.rotateAroundAxis(0, a1);
-                            v3.rotateAroundAxis(2, a3);
-                        } else {
-                            v3.rotateAroundAxisWithCosSin(
-                                0, Math.random() * 2.0 - 1.0, Math.random() * 2.0 - 1.0);
-                            v3.rotateAroundAxisWithCosSin(
-                                1, Math.random(), Math.random());
-                            v3.rotateAroundAxisWithCosSin(
-                                2, Math.random() * 2.0 - 1.0, Math.random() * 2.0 - 1.0);
-                        }
-                }
-                this.star[selected] = v3;
-                this.twinkle[selected] = Math.random() < 0.3;
+                    } else {
+                        v3.rotateAroundAxisWithCosSin(
+                            0, Math.random() * 2.0 - 1.0, Math.random() * 2.0 - 1.0);
+                        v3.rotateAroundAxisWithCosSin(
+                            1, Math.random(), Math.random());
+                        v3.rotateAroundAxisWithCosSin(
+                            2, Math.random() * 2.0 - 1.0, Math.random() * 2.0 - 1.0);
+                    }
             }
+            this.star[i] = v3;
+            this.twinkle[i] = Math.random() < 0.3;
         }
     }
 

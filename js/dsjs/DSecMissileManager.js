@@ -63,19 +63,17 @@ export class DSecMissileManager {
      * @public
      */
     moveMissiles() {
-        const arrayList = (this.missiles.slice(0));
-        for (const missile of arrayList) {
+        // Iterate backwards so we can splice expired missiles in-place without
+        // shifting unvisited indices — no array clone needed.
+        for (let i = this.missiles.length - 1; i >= 0; i--) {
+            const missile = this.missiles[i];
             if (missile.timedOut()) {
                 missile.destroy();
-                (a => {
-                    let index = a.indexOf(missile);
-                    if (index >= 0) {
-                        a.splice(index, 1);
-                        return true;
-                    } else {
-                        return false;
-                    }
-                })(this.missiles);
+                // destroy() calls destroyWithoutExplosion() which splices from the array,
+                // but guard in case it was already removed (e.g. hit during this tick).
+                if (i < this.missiles.length && this.missiles[i] === missile) {
+                    this.missiles.splice(i, 1);
+                }
             } else {
                 let angle = missile.getAngle();
                 let velocity = missile.weaponSpecification.velocity;
@@ -178,8 +176,8 @@ export class DSecMissileManager {
      * @param {number} angle - The new angle.
      */
     moveMissileToNewPosition(missile, spX, spY, angle) {
-        const model = dsector.DSReference.modelLoader.getModel(missile.weaponSpecification.modelName);
-        const dTan = model.maximumDistanceOfVertexToCenterWhenModelLoaded();
+        // Use the cached model radius — avoids a modelLoader lookup every frame per missile.
+        const dTan = missile.getModelRadius();
         const distance = Math.sqrt((spX - missile.getX()) ** 2 + (spY - missile.getY()) ** 2);
         const [dx, dy] = [(spX - missile.getX()) / distance, (spY - missile.getY()) / distance];
 

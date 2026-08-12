@@ -1,5 +1,6 @@
 name = R3 Seeker
 description = Seeks melee combat with the closest tank and aims for quick kills at short range
+viewSensors=1
 clock1Probability = 50
 clock2Probability = 50
 clock3Probability = 100

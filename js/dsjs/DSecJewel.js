@@ -42,6 +42,9 @@ export class DSecJewel {
         this.armour = 3.0;
         this.state = DSecJewel.ALIVE;
         this.model3DMatrix = dsector.DSReference.modelLoader.getModel("assets/models/jewel");
+        // Cached objects reused each frame to avoid per-call allocation.
+        this._orientationMatrix = null;
+        this._positionedModel   = null;
     }
 
     /**
@@ -73,8 +76,16 @@ export class DSecJewel {
      * @returns {dsector.PositionedModel} The positioned model of the jewel.
      */
     constructPositionedModel() {
-        return new dsector.PositionedModel(null, this.model3DMatrix,
-            this.orientationAsMatrix(), this.x, this.y, 0.0);
+        if (this._positionedModel === null) {
+            this._positionedModel = new dsector.PositionedModel(
+                null, this.model3DMatrix, this.orientationAsMatrix(), this.x, this.y, 0.0
+            );
+        } else {
+            this._positionedModel.rotation = this.orientationAsMatrix();
+            this._positionedModel.x = this.x;
+            this._positionedModel.y = this.y;
+        }
+        return this._positionedModel;
     }
 
     /**
@@ -84,9 +95,12 @@ export class DSecJewel {
      * @private
      */
     orientationAsMatrix() {
-        const matrix4f = new dsector.Matrix4f();
-        matrix4f.rotateZ(-this.angle);
-        return matrix4f;
+        if (this._orientationMatrix === null) {
+            this._orientationMatrix = new dsector.Matrix4f();
+        }
+        this._orientationMatrix.reset();
+        this._orientationMatrix.rotateZ(-this.angle);
+        return this._orientationMatrix;
     }
 
     /**

@@ -529,9 +529,8 @@ export class DSecGame {
             this.setMainLight(dsector.DSReference.scene);
             dsector.DSecFadingLight.addLightsToScene(dsector.DSReference.scene);
             dsector.DSReference.renderer.setDetailSensitiveRendering(true);
-            dsector.DSReference.renderer.perspectiveProjection$sd$(
-                null, null, dsector.DSReference.dsecPlayWindow.window);
-            this.addGlowShieldEffects();
+            // addGlowShieldEffects() replaced by ThreeSceneAdapter.syncShields()
+            // which uses THREE.Sprite for 3D shield rendering.
             if (CWSYSTEM.Environment.cycleID$() % 4 === 0) {
                 dsector.DSReference.playersStatusWindow.update();
             }
@@ -725,14 +724,24 @@ export class DSecGame {
         const xRotate = base * xA;
         axisValue = yDiv + Math.sin(rotateZ) * xRotate;
         const xRtd = xDiv + Math.cos(rotateZ) * xRotate;
-        const matrix4f = new dsector.Matrix4f();
+        // Reuse a cached Matrix4f for the camera rotation — avoids per-frame allocation.
+        if (!this._camMatrix4f) this._camMatrix4f = new dsector.Matrix4f();
+        const matrix4f = this._camMatrix4f;
+        matrix4f.reset();
         matrix4f.rotateX(1.5707964);
         matrix4f.rotateZ(-(Math.fround(rotateZ + 1.5707964)));
         matrix4f.postMultiply(dsector.Matrix4f.rotationXMatrix(rotationXMatrix));
-        const arrayList = ([]);
-        arrayList.push(new dsector.Vertex(Math.fround(xRtd), Math.fround(axisValue), Math.fround(base)));
-        arrayList.push(matrix4f);
-        return arrayList;
+        // Reuse cached return array and Vertex to avoid per-frame allocation
+        if (!this._camResultArr) {
+            this._camResultArr = [new dsector.Vertex(0, 0, 0), matrix4f];
+        } else {
+            this._camResultArr[1] = matrix4f;
+        }
+        const camVtx = this._camResultArr[0];
+        camVtx.x = Math.fround(xRtd);
+        camVtx.y = Math.fround(axisValue);
+        camVtx.z = Math.fround(base);
+        return this._camResultArr;
     }
 
     /**

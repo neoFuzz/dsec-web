@@ -24,48 +24,32 @@ export class ScreenData {
      @param {string} [description=null] - The description of the screen.
      */
     constructor(width, height, description) {
-        this.description = description | null;
-        this.point = createMultiDimensionalArray([height, width]);
-        this.width = width | 0;
+        this.description = description ?? null;
+        this.width  = width  | 0;
         this.height = height | 0;
+        // Flat typed array — vastly faster than a jagged JS array for bulk pixel work.
+        // Access: buf[y * width + x] instead of point[y][x].
+        // The `point` proxy preserves the existing point[y][x] API across the codebase.
+        this._buf = new Int32Array(width * height);
+        const w = this.width;
+        const buf = this._buf;
+        // Proxy each row as a view into the flat buffer.
+        // Row objects are cached so they're created once per ScreenData, not per access.
+        this._rows = new Array(height);
+        for (let y = 0; y < height; y++) {
+            // Int32Array subarray shares the same underlying ArrayBuffer — no copy.
+            this._rows[y] = buf.subarray(y * w, (y + 1) * w);
+        }
+        this.point = this._rows;
     }
 
     /**
      * Returns the description of the screen.
      *
      * @public
-     * @returns {*|number}
+     * @returns {string|null}
      */
     getDescription() {
         return this.description;
     }
-}
-
-/**
- * Creates a multidimensional array.
- *
- * @param {number[]} dimensions - An array of dimensions for the multidimensional array.
- * @returns {Array} The created multidimensional array.
- */
-function createMultiDimensionalArray(dimensions) {
-    /**
-     * Allocates the multidimensional array based on the provided dimensions.
-     *
-     * @param {number[]} dims - Dimensions for the array.
-     * @returns {Array | number} Allocated multidimensional array or 0 if dimensions are empty.
-     * @private
-     */
-    function allocate(dims) {
-        if (dims.length === 0) {
-            return 0;
-        } else {
-            let array = [];
-            for (let i = 0; i < dims[0]; i++) {
-                array.push(allocate(dims.slice(1)));
-            }
-            return array;
-        }
-    }
-
-    return allocate(dimensions);
 }

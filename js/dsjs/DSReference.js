@@ -1,5 +1,7 @@
 import {CWSYSTEM} from '../CWS/CWSYSTEM.js';
 import {dsector} from './dsector.js';
+import {ThreeRenderer, buildStarfield} from './ThreeRenderer.js';
+import {ThreeSceneAdapter} from './ThreeSceneAdapter.js';
 
 /**
  * @description Represents the main reference class for the DSector game. Creates the base objects required to run the game.
@@ -24,6 +26,8 @@ import {dsector} from './dsector.js';
  * @property {dsector.RobotSummaryWindow} robotSummaryWindow - Instance of RobotSummaryWindow class.
  * @property {dsector.RobotIOWindow} robotIOWindow - Instance of RobotIOWindow class.
  * @property {dsector.RobotSensorsIllustrationWindow} robotSensorsIllustrationWindow - Instance of RobotSensorsIllustrationWindow class.
+ * @property {ThreeRenderer} threeRenderer - Instance of ThreeRenderer (GPU/WebGL renderer).
+ * @property {ThreeSceneAdapter} threeSceneAdapter - Instance of ThreeSceneAdapter (bridges game scene to Three.js).
  *
  * @since    1.0.0
  * @access   public
@@ -66,6 +70,47 @@ export class DSReference extends CWSYSTEM.CWSReference {
         DSReference.robotSensorsIllustrationWindow = new dsector.RobotSensorsIllustrationWindow();
         DSReference.dsecSaveGameWindow = new dsector.DSecSaveGameWindow();
         DSReference.dsecLoadGameWindow = new dsector.DSecLoadGameWindow();
+
+        // Three.js GPU renderer and scene adapter — must be created BEFORE DSecTitlePage,
+        // which calls fadeInBackgroundFromBlack() + setBackgroundImage() in its constructor.
+        DSReference.threeRenderer = new ThreeRenderer();
+        DSReference.threeSceneAdapter = new ThreeSceneAdapter(DSReference.threeRenderer);
+
+        // Wire VirtualScreen's GUI output to the ThreeRenderer overlay texture.
+        CWSYSTEM.VirtualScreen.guiCtx = DSReference.threeRenderer.guiCtx;
+        CWSYSTEM.VirtualScreen.onGuiRepaint = () => {
+            DSReference.threeRenderer.guiTexture.needsUpdate = true;
+        };
+        // Replace the placeholder ImageData with one from the real guiCtx
+        if (DSReference.virtualScreen && DSReference.threeRenderer.guiCtx) {
+            DSReference.virtualScreen.bi = DSReference.threeRenderer.guiCtx.createImageData(800, 600);
+        }
+
+        // Register the background-change callback so VirtualScreen.setBackgroundImage()
+        // forwards to ThreeRenderer without creating a circular module dependency.
+        // During gameplay (background.jpg), stars provide the background — clear scene.background.
+        // For all other screens (title, menus etc.), load the image as scene.background.
+        CWSYSTEM.VirtualScreen.onBackgroundImageChanged = (url, fadeDurationMs = 0) => {
+            const isGameplay = url === 'assets/images/background.jpg' ||
+                               url === 'assets/images/dsectorPlay.jpg';
+            if (isGameplay) {
+                DSReference.threeRenderer.clearBackground(fadeDurationMs);
+            } else {
+                // Leaving gameplay — clear all 3D objects from the scene
+                DSReference.threeSceneAdapter.clearScene();
+                DSReference.threeRenderer.setBackground(url, fadeDurationMs);
+            }
+        };
+
+        // Build starfield once and add to the Three.js scene.
+        // Hide by default — only shown during gameplay (clearBackground() reveals them).
+        const stars = buildStarfield(DSReference.renderer.starfield);
+        stars.visible = false;
+        DSReference.threeRenderer.threeScene.add(stars);
+        DSReference.threeRenderer.starPoints = stars;  // for twinkling updates in render()
+
+        // DSecTitlePage calls fadeInBackgroundFromBlack() + setBackgroundImage() in its
+        // constructor — Three.js wiring above must be complete before this line.
         DSReference.dsecTitlePage = new dsector.DSecTitlePage();
 
         // Load the game settings IDB

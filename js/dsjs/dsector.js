@@ -37,6 +37,7 @@ import {Matrix4f} from './Matrix4f.js';
 import {Model3DMatrix} from './Model3DMatrix.js';
 import {ModelFolder} from './ModelFolder.js';
 import {ModelLoader} from './ModelLoader.js';
+import {ModelToThreeConverter} from './ModelToThreeConverter.js';
 import {MP3} from './MP3.js';
 import {Navigation} from './Navigation.js';
 import {ObjectPair} from './ObjectPair.js';
@@ -59,6 +60,8 @@ import {SpecialPoint} from './SpecialPoint.js';
 import {Starfield} from './Starfield.js';
 import {StringPair} from './StringPair.js';
 import {TankSpecification} from './TankSpecification.js';
+import {ThreeRenderer} from './ThreeRenderer.js';
+import {ThreeSceneAdapter} from './ThreeSceneAdapter.js';
 import {TimedInstruction} from './TimedInstruction.js';
 import {UserIOBuffer} from './UserIOBuffer.js';
 import {VectorInR3} from './VectorInR3.js';
@@ -107,6 +110,7 @@ export const dsector = {
     Model3DMatrix,
     ModelFolder,
     ModelLoader,
+    ModelToThreeConverter,
     MP3,
     Navigation,
     ObjectPair,
@@ -129,6 +133,8 @@ export const dsector = {
     Starfield,
     StringPair,
     TankSpecification,
+    ThreeRenderer,
+    ThreeSceneAdapter,
     TimedInstruction,
     UserIOBuffer,
     VectorInR3,

@@ -34,6 +34,10 @@ export class Scene {
         this.cameraZ = 0.0;
         this.cameraRotation = null;
         this.lightManager = null;
+        // Persistent flat light buffer — reused every frame to avoid per-frame allocation.
+        // addStaticLight() pushes into this; syncWorld reads from it.
+        this._staticLights = [];
+        this._staticLightCount = 0;
 
         this.clearScene();
     }
@@ -42,17 +46,28 @@ export class Scene {
      * Clears the scene and initializes default objects.
      */
     clearScene() {
-        this.__positionedModels = new Map();
-        this.cameraRotation = new dsector.Matrix4f();
-        this.lightManager = new dsector.LightManager(this);
-
-        const positionedModel = new dsector.PositionedModel(
-            "staticLights",
-            new dsector.Model3DMatrix(),
-            new dsector.Matrix4f(),
-            0.0, 0.0, 0.0
-        );
-        this.addPositionedModel(positionedModel);
+        if (this.__positionedModels == null) {
+            // First-time initialisation — allocate everything once.
+            this.__positionedModels = new Map();
+            this.cameraRotation = new dsector.Matrix4f();
+            this.lightManager = new dsector.LightManager(this);
+            // Keep a legacy staticLights PositionedModel for any code that still reads it.
+            const positionedModel = new dsector.PositionedModel(
+                "staticLights",
+                new dsector.Model3DMatrix(),
+                new dsector.Matrix4f(),
+                0.0, 0.0, 0.0
+            );
+            this.addPositionedModel(positionedModel);
+        } else {
+            // Per-frame clear — only reset what changes each frame.
+            // cameraRotation and lightManager are reused; cameraRotation is always
+            // overwritten in respondToGameTick before being read, and lightManager's
+            // ambient values never change from their constructor defaults.
+            this.__positionedModels.clear();
+        }
+        // Reset light buffer (O(1) — no allocations).
+        this._staticLightCount = 0;
     }
 
     /**
@@ -75,15 +90,16 @@ export class Scene {
      * @param {number} blue - The blue color component.
      */
     addStaticLight(x, y, z, red, green, blue) {
-        const positionedModel = this.getPositionedModel("staticLights");
-        const inbuiltLight = new dsector.InbuiltLight(
-            positionedModel.model3DMatrix.rootFolder,
-            "",
-            true,
-            x, y, z,
-            red, green, blue
-        );
-        positionedModel.model3DMatrix.rootFolder.inbuiltLights.push(inbuiltLight);
+        // Write into the persistent flat buffer — no allocation.
+        const i = this._staticLightCount;
+        if (i >= this._staticLights.length) {
+            this._staticLights.push({ x, y, z, r: red, g: green, b: blue });
+        } else {
+            const sl = this._staticLights[i];
+            sl.x = x; sl.y = y; sl.z = z;
+            sl.r = red; sl.g = green; sl.b = blue;
+        }
+        this._staticLightCount++;
     }
 
     /**
@@ -108,9 +124,9 @@ export class Scene {
     /**
      * Gets all positioned models in the scene.
      *
-     * @returns {Array<dsector.PositionedModel>} An array of all positioned models.
+     * @returns {Iterable<dsector.PositionedModel>} The positioned models.
      */
     positionedModels() {
-        return Array.from(this.__positionedModels.values());
+        return this.__positionedModels.values();
     }
 }

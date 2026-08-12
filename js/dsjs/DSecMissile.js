@@ -49,6 +49,14 @@ export class DSecMissile {
         this.fixedTurnRate = 0;
         this.damage = 0;
         this.missileSound = null;
+
+        // Cached objects reused every frame to avoid per-frame allocation.
+        // _positionedModel is created once and mutated in-place; _orientationMatrix
+        // is reset and re-rotated rather than reallocated each call.
+        this._orientationMatrix = null;
+        this._positionedModel = null;
+        // Model collision radius — constant for a given weapon spec, cached on first use.
+        this._modelRadius = -1;
     }
 
     /**
@@ -257,25 +265,58 @@ export class DSecMissile {
     }
 
     /**
-     * Constructs a positioned model for the missile.
+     * Returns (or lazily creates) a stable {@link dsector.PositionedModel} for this missile,
+     * updating its transform fields in-place each call instead of allocating a new object.
+     * This allows {@link ThreeSceneAdapter}'s WeakMap instance cache to hit on every frame,
+     * avoiding per-frame Three.js scene-graph churn when many missiles are active.
      *
      * @return {dsector.PositionedModel} the positioned model for the missile
      */
     constructPositionedModel() {
-        return new dsector.PositionedModel(null, dsector.DSReference.modelLoader.getModel(
-            this.weaponSpecification.modelName), this.orientationAsMatrix(), this.x, this.y, 0.0);
+        const model = dsector.DSReference.modelLoader.getModel(this.weaponSpecification.modelName);
+        if (this._positionedModel === null) {
+            // First call — allocate the PositionedModel once for this missile's lifetime.
+            this._positionedModel = new dsector.PositionedModel(
+                null, model, this.orientationAsMatrix(), this.x, this.y, 0.0
+            );
+        } else {
+            // Subsequent calls — mutate the existing object in-place; no allocation.
+            this._positionedModel.rotation = this.orientationAsMatrix();
+            this._positionedModel.x = this.x;
+            this._positionedModel.y = this.y;
+        }
+        return this._positionedModel;
     }
 
     /**
-     * Returns the orientation of the missile as a matrix.
+     * Returns the missile's orientation as a {@link dsector.Matrix4f}, reusing a single
+     * cached instance that is reset and re-rotated each call to avoid per-frame allocation.
      *
      * @return {dsector.Matrix4f} the orientation of the missile as a matrix
      * @private
      */
     orientationAsMatrix() {
-        const matrix4f = new dsector.Matrix4f();
-        matrix4f.rotateZ(-this.angle);
-        return matrix4f;
+        if (this._orientationMatrix === null) {
+            this._orientationMatrix = new dsector.Matrix4f();
+        }
+        this._orientationMatrix.reset();
+        this._orientationMatrix.rotateZ(-this.angle);
+        return this._orientationMatrix;
+    }
+
+    /**
+     * Returns the cached model collision radius for this missile's weapon spec.
+     * Computed once on first call and stored on the missile — the radius is constant
+     * for a given model and never needs to be recalculated.
+     *
+     * @return {number} maximum vertex distance from the model centre
+     */
+    getModelRadius() {
+        if (this._modelRadius < 0) {
+            const model = dsector.DSReference.modelLoader.getModel(this.weaponSpecification.modelName);
+            this._modelRadius = model.maximumDistanceOfVertexToCenterWhenModelLoaded();
+        }
+        return this._modelRadius;
     }
 
     /**

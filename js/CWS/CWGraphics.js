@@ -36,25 +36,32 @@ export class CWGraphics {
      * @returns {ImageData} New ImageData object.
      */
     static convertScreenDataToBufferedImage(sd) {
-        let canvas = new OffscreenCanvas(
-            CWSYSTEM.Global.screenResolutionX_$LI$(), CWSYSTEM.Global.screenResolutionY_$LI$());
-        let context = canvas.getContext('2d', {willReadFrequently: true, willWriteFrequently: true});
-        let imgData = context.createImageData(sd.width, sd.height);
-
-        // Screen data loop
+        // Cache the ImageData across frames — creating it every frame is wasteful.
+        if (!CWGraphics._cachedImgData ||
+            CWGraphics._cachedImgData.width !== sd.width ||
+            CWGraphics._cachedImgData.height !== sd.height) {
+            const canvas = new OffscreenCanvas(sd.width, sd.height);
+            const ctx = canvas.getContext('2d', { willReadFrequently: true, willWriteFrequently: true });
+            CWGraphics._cachedImgData = ctx.createImageData(sd.width, sd.height);
+        }
+        const imgData = CWGraphics._cachedImgData;
+        const data = imgData.data;
+        const buf = sd._buf; // flat Int32Array — much faster than jagged point[y][x]
+        const total = sd.width * sd.height;
         let n = 0;
-        for (let k = 0; k < sd.height; ++k) {
-            for (let l = 0; l < sd.width; ++l) {
-                // using getColorRGB produces a useful result, RGBA is just all white
-                let pixel = CWSYSTEM.FastColorUtilities.getColorRGB(sd.point[k][l]);
-                imgData.data[n++] = pixel.red;
-                imgData.data[n++] = pixel.green;
-                imgData.data[n++] = pixel.blue;
-                imgData.data[n++] = pixel.alpha;
-            }
+        for (let p = 0; p < total; ++p) {
+            const raw = buf[p];
+            data[n]   = (raw >>> 16) & 0xFF;  // red
+            data[n+1] = (raw >>>  8) & 0xFF;  // green
+            data[n+2] =  raw         & 0xFF;  // blue
+            data[n+3] = (raw >>> 24) & 0xFF;  // alpha
+            n += 4;
         }
         return imgData;
     }
+
+    /** @type {ImageData|null} */
+    static _cachedImgData = null;
 
     /**
      * Sets the display mode for all devices. This method is deprecated since it is not needed in a web browser.
