@@ -1,5 +1,24 @@
 import {CWSYSTEM} from './CWSYSTEM.js';
 
+function buildValidatedUrl(baseUrl) {
+    try {
+        if (baseUrl.includes('/../') || /\/%2e%2e\//i.test(baseUrl)) {
+            throw new Error('Invalid path');
+        }
+        const url = new URL(baseUrl, self.location.href);
+        const allowedDomains = ['example.com', self.location.hostname]; // add your allowed domains here
+        if (!allowedDomains.includes(url.hostname)) {
+            throw new Error('Invalid host');
+        }
+        if (!['http:', 'https:'].includes(url.protocol)) {
+            throw new Error('Invalid protocol');
+        }
+        return url.href;
+    } catch {
+        throw new Error('Invalid URL');
+    }
+}
+
 /**
  * Class representing CWGraphics with methods to handle image processing.
  *
@@ -124,7 +143,7 @@ export class CWGraphics {
             bufferedImage = reader.result;
         };
         (async () => {
-            const response = await fetch(filename);
+            const response = await fetch(buildValidatedUrl(filename));
             const imageBlob = await response.blob();
             reader.readAsDataURL(imageBlob);
         })();
@@ -194,7 +213,7 @@ export class CWGraphics {
      */
     readJpgFileToBase64(url) {
         return new Promise((resolve, reject) => {
-            fetch(url)
+            fetch(buildValidatedUrl(url))
                 .then(response => response.blob())
                 .then(blob => {
                     const reader = new FileReader();
